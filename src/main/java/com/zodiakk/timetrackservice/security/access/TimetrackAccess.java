@@ -32,12 +32,6 @@ public class TimetrackAccess {
         return SecurityUtils.hasRole(SecurityConstants.MANAGER_AUTHORITY);
     }
 
-    public void requireHrOrAdmin() {
-        if (!isHrOrAdmin()) {
-            throw new AccessDeniedException("Недостаточно прав для управления рабочими графиками");
-        }
-    }
-
     public void requireCanView(UUID employeeId) {
         if (isHrOrAdmin()) {
             return;
@@ -83,11 +77,11 @@ public class TimetrackAccess {
     }
 
     public void requireCanViewProjectSummary() {
-        if (isHrOrAdmin() || isManager()) {
+        if (isHrOrAdmin()) {
             return;
         }
 
-        throw new AccessDeniedException("Сводка по проекту доступна руководителю, HR или администратору");
+        throw new AccessDeniedException("Сводка по проекту доступна руководителю проекта, HR или администратору");
     }
 
     /**

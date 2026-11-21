@@ -4,6 +4,8 @@ import com.zodiakk.timetrackservice.common.exception.ConflictException;
 import com.zodiakk.timetrackservice.common.exception.ErrorMessages;
 import com.zodiakk.timetrackservice.integration.exception.UpstreamUnavailableException;
 import com.zodiakk.timetrackservice.integration.project.client.ProjectInternalClient;
+import com.zodiakk.timetrackservice.integration.project.dto.ProjectManagesDto;
+import com.zodiakk.timetrackservice.integration.project.dto.ProjectMemberIdsDto;
 import com.zodiakk.timetrackservice.integration.project.dto.WorkEligibilityDto;
 import feign.FeignException;
 import lombok.RequiredArgsConstructor;
@@ -11,6 +13,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDate;
+import java.util.List;
 import java.util.UUID;
 
 @Slf4j
@@ -29,6 +32,26 @@ public class ProjectDirectoryService {
         }
 
         return eligibility;
+    }
+
+    public boolean managesProject(UUID projectId, UUID employeeId) {
+        try {
+            ProjectManagesDto response = projectInternalClient.manages(projectId, employeeId);
+            return response != null && response.manages();
+        } catch (FeignException ex) {
+            log.warn("Project manager lookup failed: projectId={}, employeeId={}", projectId, employeeId, ex);
+            throw new UpstreamUnavailableException(ErrorMessages.PROJECT_SERVICE_UNAVAILABLE, ex);
+        }
+    }
+
+    public List<UUID> memberIds(UUID projectId) {
+        try {
+            ProjectMemberIdsDto response = projectInternalClient.memberIds(projectId);
+            return response == null || response.employeeIds() == null ? List.of() : response.employeeIds();
+        } catch (FeignException ex) {
+            log.warn("Project member lookup failed: projectId={}", projectId, ex);
+            throw new UpstreamUnavailableException(ErrorMessages.PROJECT_SERVICE_UNAVAILABLE, ex);
+        }
     }
 
     private WorkEligibilityDto getEligibility(

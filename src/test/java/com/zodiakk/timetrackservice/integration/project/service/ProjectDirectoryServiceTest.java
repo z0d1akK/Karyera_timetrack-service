@@ -3,6 +3,8 @@ package com.zodiakk.timetrackservice.integration.project.service;
 import com.zodiakk.timetrackservice.common.exception.ConflictException;
 import com.zodiakk.timetrackservice.integration.exception.UpstreamUnavailableException;
 import com.zodiakk.timetrackservice.integration.project.client.ProjectInternalClient;
+import com.zodiakk.timetrackservice.integration.project.dto.ProjectManagesDto;
+import com.zodiakk.timetrackservice.integration.project.dto.ProjectMemberIdsDto;
 import com.zodiakk.timetrackservice.integration.project.dto.WorkEligibilityDto;
 import feign.FeignException;
 import feign.Request;
@@ -14,11 +16,14 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -72,6 +77,63 @@ class ProjectDirectoryServiceTest {
         assertThrows(
                 UpstreamUnavailableException.class,
                 () -> service.requireEligible(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), LocalDate.now())
+        );
+    }
+
+    @Test
+    void managesProjectReadsTheFlag() {
+        UUID projectId = UUID.randomUUID();
+        UUID employeeId = UUID.randomUUID();
+        when(projectInternalClient.manages(projectId, employeeId)).thenReturn(new ProjectManagesDto(true));
+
+        assertTrue(service.managesProject(projectId, employeeId));
+    }
+
+    @Test
+    void missingManagerFlagIsNotAManager() {
+        when(projectInternalClient.manages(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
+                .thenReturn(null);
+
+        assertFalse(service.managesProject(UUID.randomUUID(), UUID.randomUUID()));
+    }
+
+    @Test
+    void managerLookupFailureBecomesUnavailable() {
+        when(projectInternalClient.manages(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
+                .thenThrow(unavailable());
+
+        assertThrows(UpstreamUnavailableException.class, () -> service.managesProject(UUID.randomUUID(), UUID.randomUUID()));
+    }
+
+    @Test
+    void memberIdsReadsTheList() {
+        UUID projectId = UUID.randomUUID();
+        UUID employeeId = UUID.randomUUID();
+        when(projectInternalClient.memberIds(projectId)).thenReturn(new ProjectMemberIdsDto(List.of(employeeId)));
+
+        assertEquals(List.of(employeeId), service.memberIds(projectId));
+    }
+
+    @Test
+    void missingMembersAreEmpty() {
+        when(projectInternalClient.memberIds(org.mockito.ArgumentMatchers.any())).thenReturn(new ProjectMemberIdsDto(null));
+
+        assertEquals(List.of(), service.memberIds(UUID.randomUUID()));
+    }
+
+    @Test
+    void memberLookupFailureBecomesUnavailable() {
+        when(projectInternalClient.memberIds(org.mockito.ArgumentMatchers.any())).thenThrow(unavailable());
+
+        assertThrows(UpstreamUnavailableException.class, () -> service.memberIds(UUID.randomUUID()));
+    }
+
+    private static FeignException unavailable() {
+        return new FeignException.ServiceUnavailable(
+                "down",
+                Request.create(Request.HttpMethod.GET, "/", Map.of(), null, StandardCharsets.UTF_8, null),
+                null,
+                Map.of()
         );
     }
 }

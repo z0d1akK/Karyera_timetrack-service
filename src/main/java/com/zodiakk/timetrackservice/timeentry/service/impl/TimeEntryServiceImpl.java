@@ -268,7 +268,7 @@ public class TimeEntryServiceImpl implements TimeEntryService {
     }
 
     private void requireVersion(Long actual, Long expected) {
-        if (expected != null && !expected.equals(actual)) {
+        if (expected == null || !expected.equals(actual)) {
             throw new ConflictException(ErrorMessages.CONCURRENT_MODIFICATION);
         }
     }

@@ -2,6 +2,7 @@ package com.zodiakk.timetrackservice.workload.service;
 
 import com.zodiakk.timetrackservice.common.enums.TimeEntryStatus;
 import com.zodiakk.timetrackservice.common.time.Periods;
+import com.zodiakk.timetrackservice.integration.project.service.ProjectDirectoryService;
 import com.zodiakk.timetrackservice.schedule.service.ScheduleNormService;
 import com.zodiakk.timetrackservice.security.access.TimetrackAccess;
 import com.zodiakk.timetrackservice.timeentry.entity.TimeEntry;
@@ -16,6 +17,7 @@ import com.zodiakk.timetrackservice.workload.dto.TeamWorkloadResponseDto;
 import com.zodiakk.timetrackservice.workload.dto.WorkCalendarDayDto;
 import com.zodiakk.timetrackservice.workload.dto.WorkCalendarResponseDto;
 import lombok.RequiredArgsConstructor;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -23,9 +25,11 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 @Service
@@ -37,6 +41,8 @@ public class WorkloadService {
     private final ScheduleNormService scheduleNormService;
 
     private final TimetrackAccess timetrackAccess;
+
+    private final ProjectDirectoryService projectDirectory;
 
     @Transactional(readOnly = true)
     @PreAuthorize("isAuthenticated()")
@@ -133,7 +139,7 @@ public class WorkloadService {
     @Transactional(readOnly = true)
     @PreAuthorize("isAuthenticated()")
     public ProjectTimeSummaryResponseDto projectSummary(UUID projectId, LocalDate periodStart, LocalDate periodEnd) {
-        timetrackAccess.requireCanViewProjectSummary();
+        SummaryScope scope = summaryScope(projectId);
         Periods.requireRange(periodStart, periodEnd);
 
         Map<UUID, long[]> byEmployee = new LinkedHashMap<>();
@@ -143,6 +149,14 @@ public class WorkloadService {
 
         for (TimeEntry entry : timeEntryRepository.findAllByProjectIdAndWorkDateBetween(projectId, periodStart, periodEnd)) {
             if (entry.getStatus() == TimeEntryStatus.VOIDED) {
+                continue;
+            }
+
+            if (!scope.fullView() && (scope.visibleEmployeeIds() == null || !scope.visibleEmployeeIds().contains(entry.getEmployeeId()))) {
+                continue;
+            }
+
+            if (!scope.includeDrafts() && (entry.getStatus() == TimeEntryStatus.DRAFT || entry.getStatus() == TimeEntryStatus.REJECTED)) {
                 continue;
             }
 
@@ -264,5 +278,32 @@ public class WorkloadService {
                 .draftMinutes(draft)
                 .projects(projects)
                 .build();
+    }
+
+    private SummaryScope summaryScope(UUID projectId) {
+        if (timetrackAccess.isHrOrAdmin()) {
+            return new SummaryScope(true, true, null);
+        }
+
+        UUID self = timetrackAccess.currentEmployeeId();
+
+        if (projectDirectory.managesProject(projectId, self)) {
+            return new SummaryScope(true, true, null);
+        }
+
+        if (timetrackAccess.isManager()) {
+            Set<UUID> visible = new HashSet<>(timetrackAccess.visibleEmployeeIds());
+            visible.retainAll(new HashSet<>(projectDirectory.memberIds(projectId)));
+            visible.remove(self);
+
+            if (!visible.isEmpty()) {
+                return new SummaryScope(false, false, visible);
+            }
+        }
+
+        throw new AccessDeniedException("Сводка по проекту доступна руководителю проекта, HR, администратору или руководителю участников");
+    }
+
+    private record SummaryScope(boolean fullView, boolean includeDrafts, Set<UUID> visibleEmployeeIds) {
     }
 }
