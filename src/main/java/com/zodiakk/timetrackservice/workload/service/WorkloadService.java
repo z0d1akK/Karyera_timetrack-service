@@ -222,9 +222,7 @@ public class WorkloadService {
                     .toList();
         }
 
-        List<EmployeeWorkloadResponseDto> employees = employeeIds.stream()
-                .map(employeeId -> buildWorkload(employeeId, periodStart, periodEnd))
-                .toList();
+        List<EmployeeWorkloadResponseDto> employees = buildTeamWorkloads(employeeIds, periodStart, periodEnd);
 
         LocalDate start = employees.stream()
                 .map(EmployeeWorkloadResponseDto::getPeriodStart)
@@ -249,6 +247,47 @@ public class WorkloadService {
                 .build();
     }
 
+    private List<EmployeeWorkloadResponseDto> buildTeamWorkloads(
+            List<UUID> employeeIds,
+            LocalDate periodStart,
+            LocalDate periodEnd
+    ) {
+        if (employeeIds.isEmpty()) {
+            return List.of();
+        }
+        Map<UUID, List<TimeEntry>> entriesByEmployee = new LinkedHashMap<>();
+        for (UUID employeeId : employeeIds) {
+            entriesByEmployee.put(employeeId, new ArrayList<>());
+        }
+        for (TimeEntry entry : teamEntries(employeeIds, periodStart, periodEnd)) {
+            entriesByEmployee.computeIfAbsent(entry.getEmployeeId(), ignored -> new ArrayList<>()).add(entry);
+        }
+        Map<UUID, LocalDate> earliest = scheduleNormService.earliestAssignments(employeeIds);
+        Map<UUID, LocalDate[]> boundsByEmployee = new LinkedHashMap<>();
+        for (UUID employeeId : employeeIds) {
+            boundsByEmployee.put(
+                    employeeId,
+                    resolveBounds(
+                            periodStart,
+                            periodEnd,
+                            earliest.get(employeeId),
+                            entriesByEmployee.getOrDefault(employeeId, List.of())
+                    )
+            );
+        }
+        Map<UUID, ScheduleNormService.NormCalculation> norms = scheduleNormService.calculateAll(boundsByEmployee);
+        return employeeIds.stream()
+                .map(employeeId -> toWorkload(
+                        employeeId,
+                        periodStart,
+                        periodEnd,
+                        entriesByEmployee.getOrDefault(employeeId, List.of()),
+                        boundsByEmployee.get(employeeId),
+                        norms.getOrDefault(employeeId, new ScheduleNormService.NormCalculation(0, List.of(), List.of()))
+                ))
+                .toList();
+    }
+
     private EmployeeWorkloadResponseDto buildWorkload(UUID employeeId, LocalDate periodStart, LocalDate periodEnd) {
         List<TimeEntry> entries = employeeEntries(employeeId, periodStart, periodEnd);
         LocalDate[] bounds = resolveBounds(
@@ -260,6 +299,17 @@ public class WorkloadService {
         ScheduleNormService.NormCalculation norm = bounds == null
                 ? new ScheduleNormService.NormCalculation(0, List.of(), List.of())
                 : scheduleNormService.calculate(employeeId, bounds[0], bounds[1]);
+        return toWorkload(employeeId, periodStart, periodEnd, entries, bounds, norm);
+    }
+
+    private EmployeeWorkloadResponseDto toWorkload(
+            UUID employeeId,
+            LocalDate periodStart,
+            LocalDate periodEnd,
+            List<TimeEntry> entries,
+            LocalDate[] bounds,
+            ScheduleNormService.NormCalculation norm
+    ) {
         long approved = 0;
         long pending = 0;
         long draft = 0;
@@ -301,6 +351,22 @@ public class WorkloadService {
                 .draftMinutes(draft)
                 .projects(projects)
                 .build();
+    }
+
+    private List<TimeEntry> teamEntries(List<UUID> employeeIds, LocalDate periodStart, LocalDate periodEnd) {
+        if (employeeIds.isEmpty()) {
+            return List.of();
+        }
+        if (periodStart != null && periodEnd != null) {
+            return timeEntryRepository.findAllByEmployeeIdInAndWorkDateBetween(employeeIds, periodStart, periodEnd);
+        }
+        if (periodStart != null) {
+            return timeEntryRepository.findAllByEmployeeIdInAndWorkDateGreaterThanEqual(employeeIds, periodStart);
+        }
+        if (periodEnd != null) {
+            return timeEntryRepository.findAllByEmployeeIdInAndWorkDateLessThanEqual(employeeIds, periodEnd);
+        }
+        return timeEntryRepository.findAllByEmployeeIdIn(employeeIds);
     }
 
     private LocalDate[] resolveBounds(

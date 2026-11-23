@@ -15,6 +15,8 @@ public interface EmployeeWorkScheduleRepository extends JpaRepository<EmployeeWo
 
     List<EmployeeWorkSchedule> findAllByEmployeeIdOrderByValidFromDesc(UUID employeeId);
 
+    List<EmployeeWorkSchedule> findAllByEmployeeIdIn(Collection<UUID> employeeIds);
+
     List<EmployeeWorkSchedule> findAllByScheduleId(UUID scheduleId);
 
     List<EmployeeWorkSchedule> findAllByEmployeeIdAndValidToIsNullOrValidToGreaterThanEqual(

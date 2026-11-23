@@ -22,8 +22,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyShort;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -49,18 +47,22 @@ class ScheduleNormServiceTest {
         LocalDate tuesday = monday.plusDays(1);
 
         EmployeeWorkSchedule assignment = new EmployeeWorkSchedule();
+        assignment.setEmployeeId(employeeId);
         assignment.setScheduleId(scheduleId);
+        assignment.setValidFrom(monday);
+        assignment.setValidTo(monday);
         WorkSchedule schedule = new WorkSchedule();
         schedule.setId(scheduleId);
         schedule.setName("STANDARD_40");
         WorkScheduleDay mondayPlan = new WorkScheduleDay();
+        mondayPlan.setDayOfWeek((short) 1);
         mondayPlan.setPlannedMinutes(480);
 
-        when(employeeWorkScheduleRepository.findActiveOnDate(employeeId, monday)).thenReturn(List.of(assignment));
-        when(employeeWorkScheduleRepository.findActiveOnDate(employeeId, tuesday)).thenReturn(List.of());
-        when(workScheduleRepository.findById(scheduleId)).thenReturn(Optional.of(schedule));
-        when(workScheduleDayRepository.findByScheduleIdAndDayOfWeek(scheduleId, (short) 1))
-                .thenReturn(Optional.of(mondayPlan));
+        when(employeeWorkScheduleRepository.findAllByEmployeeIdIn(any()))
+                .thenReturn(List.of(assignment));
+        when(workScheduleRepository.findAllById(any())).thenReturn(List.of(schedule));
+        when(workScheduleDayRepository.findAllByScheduleIdOrderByDayOfWeekAsc(scheduleId))
+                .thenReturn(List.of(mondayPlan));
 
         ScheduleNormService.NormCalculation result = service.calculate(employeeId, monday, tuesday);
 
@@ -75,6 +77,7 @@ class ScheduleNormServiceTest {
         UUID scheduleId = UUID.randomUUID();
         LocalDate assigned = LocalDate.now().minusDays(2);
         EmployeeWorkSchedule assignment = new EmployeeWorkSchedule();
+        assignment.setEmployeeId(employeeId);
         assignment.setScheduleId(scheduleId);
         assignment.setValidFrom(assigned);
         WorkSchedule schedule = new WorkSchedule();
@@ -85,11 +88,19 @@ class ScheduleNormServiceTest {
 
         when(employeeWorkScheduleRepository.findAllByEmployeeIdOrderByValidFromDesc(employeeId))
                 .thenReturn(List.of(assignment));
-        when(employeeWorkScheduleRepository.findActiveOnDate(eq(employeeId), any()))
+        when(employeeWorkScheduleRepository.findAllByEmployeeIdIn(any()))
                 .thenReturn(List.of(assignment));
-        when(workScheduleRepository.findById(scheduleId)).thenReturn(Optional.of(schedule));
-        when(workScheduleDayRepository.findByScheduleIdAndDayOfWeek(eq(scheduleId), anyShort()))
-                .thenReturn(Optional.of(plan));
+        when(workScheduleRepository.findAllById(any())).thenReturn(List.of(schedule));
+        when(workScheduleDayRepository.findAllByScheduleIdOrderByDayOfWeekAsc(scheduleId)).thenReturn(
+                java.util.stream.IntStream.rangeClosed(1, 7)
+                        .mapToObj(day -> {
+                            WorkScheduleDay weekDay = new WorkScheduleDay();
+                            weekDay.setDayOfWeek((short) day);
+                            weekDay.setPlannedMinutes(480);
+                            return weekDay;
+                        })
+                        .toList()
+        );
 
         ScheduleNormService.NormCalculation result = service.calculateOptional(employeeId, null, null);
 

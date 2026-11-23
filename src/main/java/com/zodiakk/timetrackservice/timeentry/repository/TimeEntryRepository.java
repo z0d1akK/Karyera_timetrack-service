@@ -22,6 +22,14 @@ public interface TimeEntryRepository extends JpaRepository<TimeEntry, UUID>, Jpa
 
     List<TimeEntry> findAllByEmployeeIdAndWorkDateLessThanEqual(UUID employeeId, LocalDate to);
 
+    List<TimeEntry> findAllByEmployeeIdIn(Collection<UUID> employeeIds);
+
+    List<TimeEntry> findAllByEmployeeIdInAndWorkDateBetween(Collection<UUID> employeeIds, LocalDate from, LocalDate to);
+
+    List<TimeEntry> findAllByEmployeeIdInAndWorkDateGreaterThanEqual(Collection<UUID> employeeIds, LocalDate from);
+
+    List<TimeEntry> findAllByEmployeeIdInAndWorkDateLessThanEqual(Collection<UUID> employeeIds, LocalDate to);
+
     List<TimeEntry> findAllByProjectIdAndWorkDateBetween(UUID projectId, LocalDate from, LocalDate to);
 
     List<TimeEntry> findAllByProjectId(UUID projectId);
