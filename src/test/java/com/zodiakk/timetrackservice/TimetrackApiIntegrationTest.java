@@ -117,6 +117,19 @@ class TimetrackApiIntegrationTest extends AbstractIntegrationTest {
                         .param("periodEnd", "2026-10-25"), managerUserId))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.employees[0].employeeId").value(employee.id().toString()));
+
+        mockMvc.perform(asEmployee(get("/api/v1/time/employees/{id}/workload", employee.id()), employeeUserId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.approvedMinutes").value(240));
+
+        mockMvc.perform(asManager(get("/api/v1/time/teams/workload")
+                        .param("periodEnd", "2026-10-25"), managerUserId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.employees[0].employeeId").value(employee.id().toString()));
+
+        mockMvc.perform(asManager(get("/api/v1/time/teams/workload"), managerUserId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.employees[0].employeeId").value(employee.id().toString()));
     }
 
     @Test

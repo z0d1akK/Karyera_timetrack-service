@@ -14,11 +14,21 @@ import java.util.*;
 @Repository
 public interface TimeEntryRepository extends JpaRepository<TimeEntry, UUID>, JpaSpecificationExecutor<TimeEntry> {
 
-    List<TimeEntry> findAllByEmployeeIdAndWorkDateOrderByCreatedAtAsc(UUID employeeId, LocalDate workDate);
-
     List<TimeEntry> findAllByEmployeeIdAndWorkDateBetween(UUID employeeId, LocalDate from, LocalDate to);
 
+    List<TimeEntry> findAllByEmployeeId(UUID employeeId);
+
+    List<TimeEntry> findAllByEmployeeIdAndWorkDateGreaterThanEqual(UUID employeeId, LocalDate from);
+
+    List<TimeEntry> findAllByEmployeeIdAndWorkDateLessThanEqual(UUID employeeId, LocalDate to);
+
     List<TimeEntry> findAllByProjectIdAndWorkDateBetween(UUID projectId, LocalDate from, LocalDate to);
+
+    List<TimeEntry> findAllByProjectId(UUID projectId);
+
+    List<TimeEntry> findAllByProjectIdAndWorkDateGreaterThanEqual(UUID projectId, LocalDate from);
+
+    List<TimeEntry> findAllByProjectIdAndWorkDateLessThanEqual(UUID projectId, LocalDate to);
 
     @Query("""
             SELECT DISTINCT e.employeeId
@@ -30,11 +40,24 @@ public interface TimeEntryRepository extends JpaRepository<TimeEntry, UUID>, Jpa
             @Param("to") LocalDate to
     );
 
+    @Query("SELECT DISTINCT e.employeeId FROM TimeEntry e")
+    List<UUID> findDistinctEmployeeIds();
+
+    @Query("""
+            SELECT DISTINCT e.employeeId
+            FROM TimeEntry e
+            WHERE e.workDate >= :from
+            """)
+    List<UUID> findDistinctEmployeeIdsFrom(@Param("from") LocalDate from);
+
+    @Query("""
+            SELECT DISTINCT e.employeeId
+            FROM TimeEntry e
+            WHERE e.workDate <= :to
+            """)
+    List<UUID> findDistinctEmployeeIdsUntil(@Param("to") LocalDate to);
+
     List<TimeEntry> findAllByTimesheetId(UUID timesheetId);
-
-    List<TimeEntry> findAllByEmployeeIdAndTimesheetIdIsNull(UUID employeeId);
-
-    long countByTimesheetId(UUID timesheetId);
 
     @Query("""
             SELECT COALESCE(SUM(e.durationMinutes), 0)

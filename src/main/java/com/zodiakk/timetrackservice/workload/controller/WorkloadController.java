@@ -51,8 +51,8 @@ public class WorkloadController {
     @Operation(summary = "Employee workload for a period")
     public ResponseEntity<EmployeeWorkloadResponseDto> workload(
             @PathVariable UUID id,
-            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate periodStart,
-            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate periodEnd
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate periodStart,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate periodEnd
     ) {
         return ResponseEntity.ok(workloadService.workload(id, periodStart, periodEnd));
     }
@@ -71,8 +71,8 @@ public class WorkloadController {
     @Operation(summary = "Logged time of a project")
     public ResponseEntity<ProjectTimeSummaryResponseDto> projectSummary(
             @PathVariable UUID id,
-            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate periodStart,
-            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate periodEnd
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate periodStart,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate periodEnd
     ) {
         return ResponseEntity.ok(workloadService.projectSummary(id, periodStart, periodEnd));
     }
@@ -80,8 +80,8 @@ public class WorkloadController {
     @GetMapping("/teams/workload")
     @Operation(summary = "Workload of the visible team")
     public ResponseEntity<TeamWorkloadResponseDto> teamWorkload(
-            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate periodStart,
-            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate periodEnd
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate periodStart,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate periodEnd
     ) {
         return ResponseEntity.ok(workloadService.teamWorkload(periodStart, periodEnd));
     }

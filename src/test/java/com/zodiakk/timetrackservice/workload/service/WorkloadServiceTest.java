@@ -100,6 +100,17 @@ class WorkloadServiceTest {
     }
 
     @Test
+    void openEndedPeriodLoadsUntilEndDate() {
+        when(timetrackAccess.isHrOrAdmin()).thenReturn(true);
+        when(timeEntryRepository.findAllByProjectIdAndWorkDateLessThanEqual(PROJECT_ID, TO))
+                .thenReturn(List.of(entry(UUID.randomUUID(), TimeEntryStatus.APPROVED, 45)));
+
+        ProjectTimeSummaryResponseDto summary = workloadService.projectSummary(PROJECT_ID, null, TO);
+
+        assertEquals(45, summary.getApprovedMinutes());
+    }
+
+    @Test
     void managerWithoutProjectSubordinatesIsDenied() {
         UUID managerId = UUID.randomUUID();
         when(timetrackAccess.isHrOrAdmin()).thenReturn(false);

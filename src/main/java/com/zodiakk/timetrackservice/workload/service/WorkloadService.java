@@ -29,6 +29,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 
@@ -107,7 +108,7 @@ public class WorkloadService {
     @PreAuthorize("isAuthenticated()")
     public EmployeeWorkloadResponseDto workload(UUID employeeId, LocalDate periodStart, LocalDate periodEnd) {
         timetrackAccess.requireCanView(employeeId);
-        Periods.requireRange(periodStart, periodEnd);
+        Periods.requireOptionalRange(periodStart, periodEnd);
         return buildWorkload(employeeId, periodStart, periodEnd);
     }
 
@@ -140,14 +141,16 @@ public class WorkloadService {
     @PreAuthorize("isAuthenticated()")
     public ProjectTimeSummaryResponseDto projectSummary(UUID projectId, LocalDate periodStart, LocalDate periodEnd) {
         SummaryScope scope = summaryScope(projectId);
-        Periods.requireRange(periodStart, periodEnd);
+        Periods.requireOptionalRange(periodStart, periodEnd);
 
         Map<UUID, long[]> byEmployee = new LinkedHashMap<>();
         long approved = 0;
         long pending = 0;
         long draft = 0;
+        List<TimeEntry> entries = projectEntries(projectId, periodStart, periodEnd);
+        LocalDate[] bounds = resolveBounds(periodStart, periodEnd, null, entries);
 
-        for (TimeEntry entry : timeEntryRepository.findAllByProjectIdAndWorkDateBetween(projectId, periodStart, periodEnd)) {
+        for (TimeEntry entry : entries) {
             if (entry.getStatus() == TimeEntryStatus.VOIDED) {
                 continue;
             }
@@ -193,8 +196,8 @@ public class WorkloadService {
 
         return ProjectTimeSummaryResponseDto.builder()
                 .projectId(projectId)
-                .periodStart(periodStart)
-                .periodEnd(periodEnd)
+                .periodStart(bounds == null ? periodStart : bounds[0])
+                .periodEnd(bounds == null ? periodEnd : bounds[1])
                 .approvedMinutes(approved)
                 .pendingMinutes(pending)
                 .draftMinutes(draft)
@@ -206,12 +209,12 @@ public class WorkloadService {
     @PreAuthorize("isAuthenticated()")
     public TeamWorkloadResponseDto teamWorkload(LocalDate periodStart, LocalDate periodEnd) {
         timetrackAccess.requireCanReviewQueue();
-        Periods.requireRange(periodStart, periodEnd);
+        Periods.requireOptionalRange(periodStart, periodEnd);
 
         List<UUID> employeeIds;
 
         if (timetrackAccess.isHrOrAdmin()) {
-            employeeIds = timeEntryRepository.findDistinctEmployeeIdsByWorkDateBetween(periodStart, periodEnd);
+            employeeIds = employeeIds(periodStart, periodEnd);
         } else {
             UUID self = timetrackAccess.currentEmployeeId();
             employeeIds = timetrackAccess.visibleEmployeeIds().stream()
@@ -223,20 +226,40 @@ public class WorkloadService {
                 .map(employeeId -> buildWorkload(employeeId, periodStart, periodEnd))
                 .toList();
 
+        LocalDate start = employees.stream()
+                .map(EmployeeWorkloadResponseDto::getPeriodStart)
+                .filter(Objects::nonNull)
+                .min(LocalDate::compareTo)
+                .orElse(null);
+        LocalDate end = employees.stream()
+                .map(EmployeeWorkloadResponseDto::getPeriodEnd)
+                .filter(Objects::nonNull)
+                .max(LocalDate::compareTo)
+                .orElse(null);
+        if (start == null || end == null) {
+            LocalDate[] bounds = resolveBounds(periodStart, periodEnd, null, List.of());
+            start = bounds == null ? periodStart : bounds[0];
+            end = bounds == null ? periodEnd : bounds[1];
+        }
+
         return TeamWorkloadResponseDto.builder()
-                .periodStart(periodStart)
-                .periodEnd(periodEnd)
+                .periodStart(start)
+                .periodEnd(end)
                 .employees(employees)
                 .build();
     }
 
     private EmployeeWorkloadResponseDto buildWorkload(UUID employeeId, LocalDate periodStart, LocalDate periodEnd) {
-        List<TimeEntry> entries = timeEntryRepository.findAllByEmployeeIdAndWorkDateBetween(
-                employeeId,
+        List<TimeEntry> entries = employeeEntries(employeeId, periodStart, periodEnd);
+        LocalDate[] bounds = resolveBounds(
                 periodStart,
-                periodEnd
+                periodEnd,
+                scheduleNormService.earliestAssignment(employeeId),
+                entries
         );
-        ScheduleNormService.NormCalculation norm = scheduleNormService.calculate(employeeId, periodStart, periodEnd);
+        ScheduleNormService.NormCalculation norm = bounds == null
+                ? new ScheduleNormService.NormCalculation(0, List.of(), List.of())
+                : scheduleNormService.calculate(employeeId, bounds[0], bounds[1]);
         long approved = 0;
         long pending = 0;
         long draft = 0;
@@ -270,14 +293,64 @@ public class WorkloadService {
 
         return EmployeeWorkloadResponseDto.builder()
                 .employeeId(employeeId)
-                .periodStart(periodStart)
-                .periodEnd(periodEnd)
+                .periodStart(bounds == null ? periodStart : bounds[0])
+                .periodEnd(bounds == null ? periodEnd : bounds[1])
                 .plannedMinutes(norm.plannedMinutes())
                 .approvedMinutes(approved)
                 .pendingMinutes(pending)
                 .draftMinutes(draft)
                 .projects(projects)
                 .build();
+    }
+
+    private LocalDate[] resolveBounds(
+            LocalDate periodStart,
+            LocalDate periodEnd,
+            LocalDate scheduleFrom,
+            List<TimeEntry> entries
+    ) {
+        LocalDate dataMin = entries.stream().map(TimeEntry::getWorkDate).min(LocalDate::compareTo).orElse(null);
+        LocalDate dataMax = entries.stream().map(TimeEntry::getWorkDate).max(LocalDate::compareTo).orElse(null);
+        return Periods.workloadRange(periodStart, periodEnd, scheduleFrom, dataMin, dataMax, LocalDate.now());
+    }
+
+    private List<TimeEntry> employeeEntries(UUID employeeId, LocalDate periodStart, LocalDate periodEnd) {
+        if (periodStart != null && periodEnd != null) {
+            return timeEntryRepository.findAllByEmployeeIdAndWorkDateBetween(employeeId, periodStart, periodEnd);
+        }
+        if (periodStart != null) {
+            return timeEntryRepository.findAllByEmployeeIdAndWorkDateGreaterThanEqual(employeeId, periodStart);
+        }
+        if (periodEnd != null) {
+            return timeEntryRepository.findAllByEmployeeIdAndWorkDateLessThanEqual(employeeId, periodEnd);
+        }
+        return timeEntryRepository.findAllByEmployeeId(employeeId);
+    }
+
+    private List<TimeEntry> projectEntries(UUID projectId, LocalDate periodStart, LocalDate periodEnd) {
+        if (periodStart != null && periodEnd != null) {
+            return timeEntryRepository.findAllByProjectIdAndWorkDateBetween(projectId, periodStart, periodEnd);
+        }
+        if (periodStart != null) {
+            return timeEntryRepository.findAllByProjectIdAndWorkDateGreaterThanEqual(projectId, periodStart);
+        }
+        if (periodEnd != null) {
+            return timeEntryRepository.findAllByProjectIdAndWorkDateLessThanEqual(projectId, periodEnd);
+        }
+        return timeEntryRepository.findAllByProjectId(projectId);
+    }
+
+    private List<UUID> employeeIds(LocalDate periodStart, LocalDate periodEnd) {
+        if (periodStart != null && periodEnd != null) {
+            return timeEntryRepository.findDistinctEmployeeIdsByWorkDateBetween(periodStart, periodEnd);
+        }
+        if (periodStart != null) {
+            return timeEntryRepository.findDistinctEmployeeIdsFrom(periodStart);
+        }
+        if (periodEnd != null) {
+            return timeEntryRepository.findDistinctEmployeeIdsUntil(periodEnd);
+        }
+        return timeEntryRepository.findDistinctEmployeeIds();
     }
 
     private SummaryScope summaryScope(UUID projectId) {

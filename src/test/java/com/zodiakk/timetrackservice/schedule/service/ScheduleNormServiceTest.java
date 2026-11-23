@@ -21,6 +21,9 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyShort;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -64,6 +67,33 @@ class ScheduleNormServiceTest {
         assertEquals(480, result.plannedMinutes());
         assertEquals(2, result.days().size());
         assertTrue(result.warnings().getFirst().contains(tuesday.toString()));
+    }
+
+    @Test
+    void optionalRangeUsesAssignmentStartThroughToday() {
+        UUID employeeId = UUID.randomUUID();
+        UUID scheduleId = UUID.randomUUID();
+        LocalDate assigned = LocalDate.now().minusDays(2);
+        EmployeeWorkSchedule assignment = new EmployeeWorkSchedule();
+        assignment.setScheduleId(scheduleId);
+        assignment.setValidFrom(assigned);
+        WorkSchedule schedule = new WorkSchedule();
+        schedule.setId(scheduleId);
+        schedule.setName("STANDARD_40");
+        WorkScheduleDay plan = new WorkScheduleDay();
+        plan.setPlannedMinutes(480);
+
+        when(employeeWorkScheduleRepository.findAllByEmployeeIdOrderByValidFromDesc(employeeId))
+                .thenReturn(List.of(assignment));
+        when(employeeWorkScheduleRepository.findActiveOnDate(eq(employeeId), any()))
+                .thenReturn(List.of(assignment));
+        when(workScheduleRepository.findById(scheduleId)).thenReturn(Optional.of(schedule));
+        when(workScheduleDayRepository.findByScheduleIdAndDayOfWeek(eq(scheduleId), anyShort()))
+                .thenReturn(Optional.of(plan));
+
+        ScheduleNormService.NormCalculation result = service.calculateOptional(employeeId, null, null);
+
+        assertEquals(3 * 480, result.plannedMinutes());
     }
 
     @Test

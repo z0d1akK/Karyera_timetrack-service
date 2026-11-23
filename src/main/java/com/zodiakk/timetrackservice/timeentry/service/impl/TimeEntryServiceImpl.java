@@ -116,8 +116,7 @@ public class TimeEntryServiceImpl implements TimeEntryService {
     @Transactional
     @PreAuthorize("isAuthenticated()")
     public TimeEntryResponseDto update(UUID id, TimeEntryUpdateRequestDto request) {
-        TimeEntry entry = timeEntryRepository.findByIdForUpdate(id)
-                .orElseThrow(() -> new TimeEntryNotFoundException(id));
+        TimeEntry entry = lockEntry(id);
         requireOwner(entry);
 
         if (!EDITABLE_STATUSES.contains(entry.getStatus())) {
@@ -142,7 +141,7 @@ public class TimeEntryServiceImpl implements TimeEntryService {
         );
 
         if (!workDate.equals(entry.getWorkDate())) {
-            employeeDayLock.lock(entry.getEmployeeId(), entry.getWorkDate());
+            employeeDayLock.lock(entry.getEmployeeId(), workDate);
         }
 
         requireDailyCapacity(entry.getEmployeeId(), workDate, duration, entry.getId());
@@ -157,7 +156,7 @@ public class TimeEntryServiceImpl implements TimeEntryService {
             entry.setDescription(request.getDescription());
         }
 
-        TimeEntry saved = timeEntryRepository.save(entry);
+        TimeEntry saved = timeEntryRepository.saveAndFlush(entry);
         timeEntryAuditWriter.updated(before, saved, timetrackAccess.currentEmployeeId());
         return timeEntryMapper.toResponseDto(saved);
     }
@@ -166,8 +165,7 @@ public class TimeEntryServiceImpl implements TimeEntryService {
     @Transactional
     @PreAuthorize("isAuthenticated()")
     public TimeEntryResponseDto voidEntry(UUID id, TimeEntryVoidRequestDto request) {
-        TimeEntry entry = timeEntryRepository.findByIdForUpdate(id)
-                .orElseThrow(() -> new TimeEntryNotFoundException(id));
+        TimeEntry entry = lockEntry(id);
         requireOwner(entry);
         requireVersion(entry.getVersion(), request.getExpectedVersion());
 
@@ -176,11 +174,10 @@ public class TimeEntryServiceImpl implements TimeEntryService {
         }
 
         requireOpenDate(entry.getEmployeeId(), entry.getWorkDate());
-        employeeDayLock.lock(entry.getEmployeeId(), entry.getWorkDate());
 
         TimeEntry before = copy(entry);
         entry.setStatus(TimeEntryStatus.VOIDED);
-        TimeEntry saved = timeEntryRepository.save(entry);
+        TimeEntry saved = timeEntryRepository.saveAndFlush(entry);
 
         Map<String, Object> changes = timeEntryAuditWriter.diff(before, saved);
         changes.put("reason", Map.of("new", request.getReason()));
@@ -230,6 +227,16 @@ public class TimeEntryServiceImpl implements TimeEntryService {
                 .stream()
                 .map(timeEntryAuditMapper::toResponseDto)
                 .toList();
+    }
+
+    private TimeEntry lockEntry(UUID id) {
+        TimeEntry peek = timeEntryRepository.findById(id).orElse(null);
+        if (peek == null) {
+            peek = timeEntryRepository.findByIdForUpdate(id)
+                    .orElseThrow(() -> new TimeEntryNotFoundException(id));
+        }
+        employeeDayLock.lock(peek.getEmployeeId(), peek.getWorkDate());
+        return timeEntryRepository.findByIdForUpdate(id).orElse(peek);
     }
 
     private void requireOwner(TimeEntry entry) {
