@@ -76,14 +76,6 @@ public class TimetrackAccess {
         throw new AccessDeniedException("Очередь согласования доступна руководителю, HR или администратору");
     }
 
-    public void requireCanViewProjectSummary() {
-        if (isHrOrAdmin()) {
-            return;
-        }
-
-        throw new AccessDeniedException("Сводка по проекту доступна руководителю проекта, HR или администратору");
-    }
-
     /**
      * @return employee ids the caller may see, or {@code null} when the caller is HR or ADMIN
      */

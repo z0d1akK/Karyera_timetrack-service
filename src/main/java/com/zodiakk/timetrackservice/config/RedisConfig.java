@@ -1,5 +1,10 @@
 package com.zodiakk.timetrackservice.config;
 
+import java.time.temporal.Temporal;
+import java.util.Collection;
+import java.util.Map;
+import java.util.UUID;
+
 import com.zodiakk.timetrackservice.common.cache.CacheNames;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.cache.Cache;
@@ -31,7 +36,13 @@ public class RedisConfig implements CachingConfigurer {
     @Bean
     public CacheManager cacheManager(RedisConnectionFactory connectionFactory) {
         PolymorphicTypeValidator typeValidator = BasicPolymorphicTypeValidator.builder()
-                .allowIfBaseType(Object.class)
+                .allowIfSubType("com.zodiakk.timetrackservice.")
+                .allowIfSubType(Collection.class)
+                .allowIfSubType(Map.class)
+                .allowIfSubType(Number.class)
+                .allowIfSubType(UUID.class)
+                .allowIfSubType(Temporal.class)
+                .allowIfSubType(Enum.class)
                 .build();
 
         GenericJacksonJsonRedisSerializer serializer = GenericJacksonJsonRedisSerializer.builder()

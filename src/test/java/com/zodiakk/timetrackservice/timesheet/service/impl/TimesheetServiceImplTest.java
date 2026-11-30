@@ -129,7 +129,7 @@ class TimesheetServiceImplTest {
     @Test
     void approveRejectsSelfApproval() {
         Timesheet timesheet = weekTimesheet(TimesheetStatus.SUBMITTED);
-        when(timesheetRepository.findByIdForUpdate(timesheet.getId())).thenReturn(Optional.of(timesheet));
+        when(timesheetRepository.findById(timesheet.getId())).thenReturn(Optional.of(timesheet));
         doThrow(new AccessDeniedException("self")).when(timetrackAccess).requireCanApprove(EMPLOYEE_ID);
 
         assertThrows(
@@ -167,6 +167,7 @@ class TimesheetServiceImplTest {
         entry.setDurationMinutes(60);
         entry.setTimesheetId(timesheet.getId());
 
+        when(timesheetRepository.findById(timesheet.getId())).thenReturn(Optional.of(timesheet));
         when(timesheetRepository.findByIdForUpdate(timesheet.getId())).thenReturn(Optional.of(timesheet));
         when(timetrackAccess.currentEmployeeId()).thenReturn(UUID.randomUUID());
         when(timeEntryRepository.findAllByTimesheetId(timesheet.getId())).thenReturn(List.of(entry));
@@ -183,6 +184,23 @@ class TimesheetServiceImplTest {
         assertEquals(TimeEntryStatus.REJECTED, entry.getStatus());
         verify(timesheetReviewRepository).save(any());
         verify(outboxEventService).saveEvent(any(), any(), any(), any(Integer.class), any());
+    }
+
+    @Test
+    void findByEmployeeUsesAggregateMinutes() {
+        Timesheet timesheet = weekTimesheet(TimesheetStatus.SUBMITTED);
+        TimesheetResponseDto mapped = new TimesheetResponseDto();
+        when(timesheetRepository.findAllByEmployeeIdOrderByPeriodStartDesc(EMPLOYEE_ID))
+                .thenReturn(List.of(timesheet));
+        when(timeEntryRepository.sumDurationMinutesByTimesheetIds(List.of(timesheet.getId()), TimeEntryStatus.VOIDED))
+                .thenReturn(List.<Object[]>of(new Object[]{timesheet.getId(), 180L}));
+        when(timesheetMapper.toResponseDto(timesheet)).thenReturn(mapped);
+
+        List<TimesheetResponseDto> result = timesheetService.findByEmployee(EMPLOYEE_ID);
+
+        assertEquals(1, result.size());
+        assertEquals(180L, result.get(0).getTotalMinutes());
+        verify(timeEntryRepository, never()).findAllByTimesheetId(any());
     }
 
     private Timesheet weekTimesheet(TimesheetStatus status) {

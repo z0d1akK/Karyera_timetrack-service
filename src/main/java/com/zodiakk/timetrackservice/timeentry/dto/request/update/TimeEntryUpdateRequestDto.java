@@ -1,8 +1,10 @@
 package com.zodiakk.timetrackservice.timeentry.dto.request.update;
 
 import com.zodiakk.timetrackservice.common.enums.*;
+import com.zodiakk.timetrackservice.common.validation.ValidationMessages;
 
 import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.constraints.NotNull;
 import lombok.*;
 
 import java.time.*;
@@ -38,4 +40,8 @@ public class TimeEntryUpdateRequestDto {
 
     @Schema(description = "Timesheet id")
     private UUID timesheetId;
+
+    @Schema(description = "Expected row version")
+    @NotNull(message = ValidationMessages.EXPECTED_VERSION_REQUIRED)
+    private Long expectedVersion;
 }

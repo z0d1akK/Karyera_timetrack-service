@@ -14,9 +14,12 @@ import com.zodiakk.timetrackservice.schedule.service.EmployeeWorkScheduleService
 import com.zodiakk.timetrackservice.security.access.TimetrackAccess;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import com.zodiakk.timetrackservice.common.tx.WriteTransactions;
 
 import java.util.List;
 import java.util.UUID;
@@ -35,8 +38,14 @@ public class EmployeeWorkScheduleServiceImpl implements EmployeeWorkScheduleServ
 
     private final TimetrackAccess timetrackAccess;
 
+    private PlatformTransactionManager transactionManager;
+
+    @Autowired(required = false)
+    public void setTransactionManager(PlatformTransactionManager transactionManager) {
+        this.transactionManager = transactionManager;
+    }
+
     @Override
-    @Transactional
     @PreAuthorize("hasAnyRole('HR', 'ADMIN')")
     public EmployeeWorkScheduleResponseDto assign(UUID employeeId, EmployeeWorkScheduleAssignRequestDto request) {
         employeeDirectory.requireActive(employeeId);
@@ -45,6 +54,7 @@ public class EmployeeWorkScheduleServiceImpl implements EmployeeWorkScheduleServ
             throw new ConflictException("Дата окончания графика не может быть раньше даты начала");
         }
 
+        return WriteTransactions.execute(transactionManager, () -> {
         WorkSchedule schedule = workScheduleRepository.findById(request.getScheduleId())
                 .orElseThrow(() -> new WorkScheduleNotFoundException(request.getScheduleId()));
 
@@ -79,6 +89,7 @@ public class EmployeeWorkScheduleServiceImpl implements EmployeeWorkScheduleServ
         } catch (DataIntegrityViolationException ex) {
             throw new ConflictException("Периоды назначения графика пересекаются");
         }
+        });
     }
 
     @Override

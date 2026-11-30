@@ -2,6 +2,7 @@ package com.zodiakk.timetrackservice.workload.service;
 
 import com.zodiakk.timetrackservice.common.enums.TimeEntryStatus;
 import com.zodiakk.timetrackservice.common.time.Periods;
+import com.zodiakk.timetrackservice.common.tx.ReadTransactions;
 import com.zodiakk.timetrackservice.integration.project.service.ProjectDirectoryService;
 import com.zodiakk.timetrackservice.schedule.service.ScheduleNormService;
 import com.zodiakk.timetrackservice.security.access.TimetrackAccess;
@@ -17,9 +18,11 @@ import com.zodiakk.timetrackservice.workload.dto.TeamWorkloadResponseDto;
 import com.zodiakk.timetrackservice.workload.dto.WorkCalendarDayDto;
 import com.zodiakk.timetrackservice.workload.dto.WorkCalendarResponseDto;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
@@ -44,6 +47,13 @@ public class WorkloadService {
     private final TimetrackAccess timetrackAccess;
 
     private final ProjectDirectoryService projectDirectory;
+
+    private PlatformTransactionManager transactionManager;
+
+    @Autowired(required = false)
+    public void setTransactionManager(PlatformTransactionManager transactionManager) {
+        this.transactionManager = transactionManager;
+    }
 
     @Transactional(readOnly = true)
     @PreAuthorize("isAuthenticated()")
@@ -137,12 +147,23 @@ public class WorkloadService {
                 .build();
     }
 
-    @Transactional(readOnly = true)
     @PreAuthorize("isAuthenticated()")
     public ProjectTimeSummaryResponseDto projectSummary(UUID projectId, LocalDate periodStart, LocalDate periodEnd) {
         SummaryScope scope = summaryScope(projectId);
         Periods.requireOptionalRange(periodStart, periodEnd);
 
+        return ReadTransactions.execute(
+                transactionManager,
+                () -> projectSummaryLocal(projectId, periodStart, periodEnd, scope)
+        );
+    }
+
+    private ProjectTimeSummaryResponseDto projectSummaryLocal(
+            UUID projectId,
+            LocalDate periodStart,
+            LocalDate periodEnd,
+            SummaryScope scope
+    ) {
         Map<UUID, long[]> byEmployee = new LinkedHashMap<>();
         long approved = 0;
         long pending = 0;
@@ -205,46 +226,49 @@ public class WorkloadService {
                 .build();
     }
 
-    @Transactional(readOnly = true)
     @PreAuthorize("isAuthenticated()")
     public TeamWorkloadResponseDto teamWorkload(LocalDate periodStart, LocalDate periodEnd) {
         timetrackAccess.requireCanReviewQueue();
         Periods.requireOptionalRange(periodStart, periodEnd);
 
-        List<UUID> employeeIds;
-
+        final List<UUID> scopedEmployeeIds;
         if (timetrackAccess.isHrOrAdmin()) {
-            employeeIds = employeeIds(periodStart, periodEnd);
+            scopedEmployeeIds = null;
         } else {
             UUID self = timetrackAccess.currentEmployeeId();
-            employeeIds = timetrackAccess.visibleEmployeeIds().stream()
+            scopedEmployeeIds = timetrackAccess.visibleEmployeeIds().stream()
                     .filter(employeeId -> !employeeId.equals(self))
                     .toList();
         }
 
-        List<EmployeeWorkloadResponseDto> employees = buildTeamWorkloads(employeeIds, periodStart, periodEnd);
+        return ReadTransactions.execute(transactionManager, () -> {
+            List<UUID> employeeIds = scopedEmployeeIds != null
+                    ? scopedEmployeeIds
+                    : employeeIds(periodStart, periodEnd);
+            List<EmployeeWorkloadResponseDto> employees = buildTeamWorkloads(employeeIds, periodStart, periodEnd);
 
-        LocalDate start = employees.stream()
-                .map(EmployeeWorkloadResponseDto::getPeriodStart)
-                .filter(Objects::nonNull)
-                .min(LocalDate::compareTo)
-                .orElse(null);
-        LocalDate end = employees.stream()
-                .map(EmployeeWorkloadResponseDto::getPeriodEnd)
-                .filter(Objects::nonNull)
-                .max(LocalDate::compareTo)
-                .orElse(null);
-        if (start == null || end == null) {
-            LocalDate[] bounds = resolveBounds(periodStart, periodEnd, null, List.of());
-            start = bounds == null ? periodStart : bounds[0];
-            end = bounds == null ? periodEnd : bounds[1];
-        }
+            LocalDate start = employees.stream()
+                    .map(EmployeeWorkloadResponseDto::getPeriodStart)
+                    .filter(Objects::nonNull)
+                    .min(LocalDate::compareTo)
+                    .orElse(null);
+            LocalDate end = employees.stream()
+                    .map(EmployeeWorkloadResponseDto::getPeriodEnd)
+                    .filter(Objects::nonNull)
+                    .max(LocalDate::compareTo)
+                    .orElse(null);
+            if (start == null || end == null) {
+                LocalDate[] bounds = resolveBounds(periodStart, periodEnd, null, List.of());
+                start = bounds == null ? periodStart : bounds[0];
+                end = bounds == null ? periodEnd : bounds[1];
+            }
 
-        return TeamWorkloadResponseDto.builder()
-                .periodStart(start)
-                .periodEnd(end)
-                .employees(employees)
-                .build();
+            return TeamWorkloadResponseDto.builder()
+                    .periodStart(start)
+                    .periodEnd(end)
+                    .employees(employees)
+                    .build();
+        });
     }
 
     private List<EmployeeWorkloadResponseDto> buildTeamWorkloads(

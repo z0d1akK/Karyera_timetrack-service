@@ -18,8 +18,6 @@ public interface TimesheetRepository extends JpaRepository<Timesheet, UUID>, Jpa
 
     Optional<Timesheet> findByEmployeeIdAndPeriodStart(UUID employeeId, LocalDate periodStart);
 
-    List<Timesheet> findAllByStatus(TimesheetStatus status);
-
     List<Timesheet> findAllByStatusOrderBySubmittedAtAsc(TimesheetStatus status);
 
     List<Timesheet> findAllByStatusAndEmployeeIdIn(TimesheetStatus status, Collection<UUID> employeeIds);

@@ -68,6 +68,18 @@ public interface TimeEntryRepository extends JpaRepository<TimeEntry, UUID>, Jpa
     List<TimeEntry> findAllByTimesheetId(UUID timesheetId);
 
     @Query("""
+            SELECT e.timesheetId, SUM(e.durationMinutes)
+            FROM TimeEntry e
+            WHERE e.timesheetId IN :timesheetIds
+              AND e.status <> :voided
+            GROUP BY e.timesheetId
+            """)
+    List<Object[]> sumDurationMinutesByTimesheetIds(
+            @Param("timesheetIds") Collection<UUID> timesheetIds,
+            @Param("voided") TimeEntryStatus voided
+    );
+
+    @Query("""
             SELECT COALESCE(SUM(e.durationMinutes), 0)
             FROM TimeEntry e
             WHERE e.employeeId = :employeeId

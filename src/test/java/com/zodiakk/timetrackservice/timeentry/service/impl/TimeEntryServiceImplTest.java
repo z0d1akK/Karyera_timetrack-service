@@ -162,6 +162,25 @@ class TimeEntryServiceImplTest {
     }
 
     @Test
+    void updateRejectsNullExpectedVersion() {
+        TimeEntry entry = editableEntry();
+        when(timeEntryRepository.findByIdForUpdate(entry.getId())).thenReturn(Optional.of(entry));
+        when(timetrackAccess.currentEmployeeId()).thenReturn(EMPLOYEE_ID);
+        when(timesheetRepository.findCoveringDate(eq(EMPLOYEE_ID), eq(WORK_DATE), any())).thenReturn(List.of());
+        when(projectDirectory.requireEligible(PROJECT_ID, TASK_ID, EMPLOYEE_ID, WORK_DATE)).thenReturn(eligibility());
+
+        TimeEntryUpdateRequestDto request = new TimeEntryUpdateRequestDto();
+        request.setExpectedVersion(null);
+
+        IllegalArgumentException exception = assertThrows(
+                IllegalArgumentException.class,
+                () -> timeEntryService.update(entry.getId(), request)
+        );
+        assertEquals("expectedVersion is required", exception.getMessage());
+        verify(timeEntryRepository, never()).saveAndFlush(any());
+    }
+
+    @Test
     void voidRejectsStaleVersion() {
         TimeEntry entry = editableEntry();
         entry.setVersion(4L);

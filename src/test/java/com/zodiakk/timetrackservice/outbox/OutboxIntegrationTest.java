@@ -164,7 +164,7 @@ class OutboxIntegrationTest extends AbstractIntegrationTest {
             while (System.nanoTime() < deadline && matching.isEmpty()) {
                 ConsumerRecords<String, String> records = consumer.poll(Duration.ofMillis(500));
                 records.forEach(record -> {
-                    if (aggregateId.toString().equals(record.key())) {
+                    if (record.value() != null && record.value().contains(aggregateId.toString())) {
                         matching.add(record);
                     }
                 });

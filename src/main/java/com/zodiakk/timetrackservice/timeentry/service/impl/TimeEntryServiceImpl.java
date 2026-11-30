@@ -31,9 +31,12 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.security.access.AccessDeniedException;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import com.zodiakk.timetrackservice.common.tx.WriteTransactions;
 
 import java.time.LocalDate;
 import java.util.EnumSet;
@@ -83,8 +86,14 @@ public class TimeEntryServiceImpl implements TimeEntryService {
 
     private final TimetrackAccess timetrackAccess;
 
+    private PlatformTransactionManager transactionManager;
+
+    @Autowired(required = false)
+    public void setTransactionManager(PlatformTransactionManager transactionManager) {
+        this.transactionManager = transactionManager;
+    }
+
     @Override
-    @Transactional
     @PreAuthorize("isAuthenticated()")
     public TimeEntryResponseDto create(TimeEntryCreateRequestDto request) {
         UUID employeeId = timetrackAccess.currentEmployeeId();
@@ -98,25 +107,28 @@ public class TimeEntryServiceImpl implements TimeEntryService {
                 request.getWorkDate()
         );
 
-        requireDailyCapacity(employeeId, request.getWorkDate(), request.getDurationMinutes(), null);
+        return WriteTransactions.execute(transactionManager, () -> {
+            requireDailyCapacity(employeeId, request.getWorkDate(), request.getDurationMinutes(), null);
 
-        TimeEntry entry = timeEntryMapper.toEntity(request);
-        entry.setEmployeeId(employeeId);
-        entry.setCreatedBy(employeeId);
-        entry.setStatus(TimeEntryStatus.DRAFT);
-        entry.setProjectAssignmentId(eligibility.projectAssignmentId());
-        entry.setTimesheetId(null);
+            TimeEntry entry = timeEntryMapper.toEntity(request);
+            entry.setEmployeeId(employeeId);
+            entry.setCreatedBy(employeeId);
+            entry.setStatus(TimeEntryStatus.DRAFT);
+            entry.setProjectAssignmentId(eligibility.projectAssignmentId());
+            entry.setTimesheetId(null);
 
-        TimeEntry saved = timeEntryRepository.save(entry);
-        timeEntryAuditWriter.created(saved, employeeId);
-        return timeEntryMapper.toResponseDto(saved);
+            TimeEntry saved = timeEntryRepository.save(entry);
+            timeEntryAuditWriter.created(saved, employeeId);
+            return timeEntryMapper.toResponseDto(saved);
+        });
     }
 
     @Override
-    @Transactional
     @PreAuthorize("isAuthenticated()")
     public TimeEntryResponseDto update(UUID id, TimeEntryUpdateRequestDto request) {
-        TimeEntry entry = lockEntry(id);
+        TimeEntry entry = timeEntryRepository.findById(id)
+                .or(() -> timeEntryRepository.findByIdForUpdate(id))
+                .orElseThrow(() -> new TimeEntryNotFoundException(id));
         requireOwner(entry);
 
         if (!EDITABLE_STATUSES.contains(entry.getStatus())) {
@@ -140,25 +152,28 @@ public class TimeEntryServiceImpl implements TimeEntryService {
                 workDate
         );
 
-        if (!workDate.equals(entry.getWorkDate())) {
-            employeeDayLock.lock(entry.getEmployeeId(), workDate);
-        }
+        return WriteTransactions.execute(transactionManager, () -> {
+            TimeEntry locked = lockEntry(id);
+            requireVersion(locked.getVersion(), request.getExpectedVersion());
+            if (!workDate.equals(locked.getWorkDate())) {
+                employeeDayLock.lock(locked.getEmployeeId(), workDate);
+            }
+            requireDailyCapacity(locked.getEmployeeId(), workDate, duration, locked.getId());
 
-        requireDailyCapacity(entry.getEmployeeId(), workDate, duration, entry.getId());
+            locked.setProjectId(projectId);
+            locked.setTaskId(taskId);
+            locked.setWorkDate(workDate);
+            locked.setDurationMinutes(duration);
+            locked.setProjectAssignmentId(eligibility.projectAssignmentId());
 
-        entry.setProjectId(projectId);
-        entry.setTaskId(taskId);
-        entry.setWorkDate(workDate);
-        entry.setDurationMinutes(duration);
-        entry.setProjectAssignmentId(eligibility.projectAssignmentId());
+            if (request.getDescription() != null) {
+                locked.setDescription(request.getDescription());
+            }
 
-        if (request.getDescription() != null) {
-            entry.setDescription(request.getDescription());
-        }
-
-        TimeEntry saved = timeEntryRepository.saveAndFlush(entry);
-        timeEntryAuditWriter.updated(before, saved, timetrackAccess.currentEmployeeId());
-        return timeEntryMapper.toResponseDto(saved);
+            TimeEntry saved = timeEntryRepository.saveAndFlush(locked);
+            timeEntryAuditWriter.updated(before, saved, timetrackAccess.currentEmployeeId());
+            return timeEntryMapper.toResponseDto(saved);
+        });
     }
 
     @Override
@@ -230,13 +245,11 @@ public class TimeEntryServiceImpl implements TimeEntryService {
     }
 
     private TimeEntry lockEntry(UUID id) {
-        TimeEntry peek = timeEntryRepository.findById(id).orElse(null);
-        if (peek == null) {
-            peek = timeEntryRepository.findByIdForUpdate(id)
-                    .orElseThrow(() -> new TimeEntryNotFoundException(id));
-        }
+        TimeEntry peek = timeEntryRepository.findById(id)
+                .or(() -> timeEntryRepository.findByIdForUpdate(id))
+                .orElseThrow(() -> new TimeEntryNotFoundException(id));
         employeeDayLock.lock(peek.getEmployeeId(), peek.getWorkDate());
-        return timeEntryRepository.findByIdForUpdate(id).orElse(peek);
+        return peek;
     }
 
     private void requireOwner(TimeEntry entry) {
@@ -275,7 +288,10 @@ public class TimeEntryServiceImpl implements TimeEntryService {
     }
 
     private void requireVersion(Long actual, Long expected) {
-        if (expected == null || !expected.equals(actual)) {
+        if (expected == null) {
+            throw new IllegalArgumentException("expectedVersion is required");
+        }
+        if (!expected.equals(actual)) {
             throw new ConflictException(ErrorMessages.CONCURRENT_MODIFICATION);
         }
     }

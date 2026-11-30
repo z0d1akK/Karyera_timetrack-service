@@ -44,7 +44,6 @@ class TimetrackAccessTest {
         authenticate(SecurityConstants.HR_AUTHORITY);
         access.requireCanView(UUID.randomUUID());
         access.requireCanReviewQueue();
-        access.requireCanViewProjectSummary();
         assertNull(access.visibleEmployeeIds());
     }
 

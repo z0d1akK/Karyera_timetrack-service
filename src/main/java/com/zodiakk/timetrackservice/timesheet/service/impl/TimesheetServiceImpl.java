@@ -9,6 +9,7 @@ import com.zodiakk.timetrackservice.common.enums.TimesheetStatus;
 import com.zodiakk.timetrackservice.common.exception.ConflictException;
 import com.zodiakk.timetrackservice.common.exception.ErrorMessages;
 import com.zodiakk.timetrackservice.common.time.Periods;
+import com.zodiakk.timetrackservice.common.tx.WriteTransactions;
 import com.zodiakk.timetrackservice.outbox.service.OutboxEventService;
 import com.zodiakk.timetrackservice.schedule.service.ScheduleNormService;
 import com.zodiakk.timetrackservice.security.access.TimetrackAccess;
@@ -36,21 +37,26 @@ import com.zodiakk.timetrackservice.timesheet.repository.specification.timesheet
 import com.zodiakk.timetrackservice.timesheet.repository.specification.timesheet.TimesheetSpecification;
 import com.zodiakk.timetrackservice.timesheet.service.TimesheetService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 
@@ -85,32 +91,40 @@ public class TimesheetServiceImpl implements TimesheetService {
 
     private final TimetrackAccess timetrackAccess;
 
+    private PlatformTransactionManager transactionManager;
+
+    @Autowired(required = false)
+    public void setTransactionManager(PlatformTransactionManager transactionManager) {
+        this.transactionManager = transactionManager;
+    }
+
     @Override
-    @Transactional
     @PreAuthorize("isAuthenticated()")
     public TimesheetResponseDto create(TimesheetCreateRequestDto request) {
         Periods.requireWeek(request.getPeriodStart(), request.getPeriodEnd());
         UUID employeeId = timetrackAccess.currentEmployeeId();
 
-        if (timesheetRepository.findByEmployeeIdAndPeriodStart(employeeId, request.getPeriodStart()).isPresent()) {
-            throw new ConflictException("Табель за эту неделю уже существует");
-        }
+        return WriteTransactions.execute(transactionManager, () -> {
+            if (timesheetRepository.findByEmployeeIdAndPeriodStart(employeeId, request.getPeriodStart()).isPresent()) {
+                throw new ConflictException("Табель за эту неделю уже существует");
+            }
 
-        ScheduleNormService.NormCalculation norm = scheduleNormService.calculate(
-                employeeId,
-                request.getPeriodStart(),
-                request.getPeriodEnd()
-        );
+            ScheduleNormService.NormCalculation norm = scheduleNormService.calculate(
+                    employeeId,
+                    request.getPeriodStart(),
+                    request.getPeriodEnd()
+            );
 
-        Timesheet timesheet = Timesheet.builder()
-                .employeeId(employeeId)
-                .periodStart(request.getPeriodStart())
-                .periodEnd(request.getPeriodEnd())
-                .status(TimesheetStatus.DRAFT)
-                .plannedMinutes(norm.plannedMinutes())
-                .build();
+            Timesheet timesheet = Timesheet.builder()
+                    .employeeId(employeeId)
+                    .periodStart(request.getPeriodStart())
+                    .periodEnd(request.getPeriodEnd())
+                    .status(TimesheetStatus.DRAFT)
+                    .plannedMinutes(norm.plannedMinutes())
+                    .build();
 
-        return toResponse(timesheetRepository.save(timesheet), false);
+            return toResponse(timesheetRepository.save(timesheet), false);
+        });
     }
 
     @Override
@@ -138,8 +152,9 @@ public class TimesheetServiceImpl implements TimesheetService {
             specification = specification.and((root, query, criteriaBuilder) -> root.get("employeeId").in(visible));
         }
 
-        return timesheetRepository.findAll(specification, TimesheetPageableFactory.create(pageRequest))
-                .map(timesheet -> toResponse(timesheet, false));
+        Page<Timesheet> page = timesheetRepository.findAll(specification, TimesheetPageableFactory.create(pageRequest));
+        Map<UUID, Long> totals = totalMinutesByTimesheet(page.getContent());
+        return page.map(timesheet -> toListResponse(timesheet, totals.getOrDefault(timesheet.getId(), 0L)));
     }
 
     @Override
@@ -148,109 +163,131 @@ public class TimesheetServiceImpl implements TimesheetService {
     public List<TimesheetResponseDto> findByEmployee(UUID employeeId) {
         timetrackAccess.requireCanView(employeeId);
 
-        return timesheetRepository.findAllByEmployeeIdOrderByPeriodStartDesc(employeeId)
-                .stream()
-                .map(timesheet -> toResponse(timesheet, false))
+        List<Timesheet> timesheets = timesheetRepository.findAllByEmployeeIdOrderByPeriodStartDesc(employeeId);
+        Map<UUID, Long> totals = totalMinutesByTimesheet(timesheets);
+        return timesheets.stream()
+                .map(timesheet -> toListResponse(timesheet, totals.getOrDefault(timesheet.getId(), 0L)))
                 .toList();
     }
 
     @Override
-    @Transactional
     @PreAuthorize("isAuthenticated()")
     public TimesheetSubmitResponseDto submit(UUID id, TimesheetSubmitRequestDto request) {
-        Timesheet timesheet = timesheetRepository.findByIdForUpdate(id)
-                .orElseThrow(() -> new TimesheetNotFoundException(id));
-        requireOwner(timesheet);
-        requireVersion(timesheet.getVersion(), request.getExpectedVersion());
+        UUID actorEmployeeId = timetrackAccess.currentEmployeeId();
 
-        if (timesheet.getStatus() != TimesheetStatus.DRAFT && timesheet.getStatus() != TimesheetStatus.REJECTED) {
-            throw new ConflictException("Отправить можно только черновик или отклонённый табель");
-        }
+        return WriteTransactions.execute(transactionManager, () -> {
+            Timesheet timesheet = timesheetRepository.findByIdForUpdate(id)
+                    .orElseThrow(() -> new TimesheetNotFoundException(id));
+            requireOwner(timesheet, actorEmployeeId);
+            requireVersion(timesheet.getVersion(), request.getExpectedVersion());
 
-        lockPeriod(timesheet);
-        List<TimeEntry> attached = attachEntries(timesheet);
-        ScheduleNormService.NormCalculation norm = scheduleNormService.calculate(
-                timesheet.getEmployeeId(),
-                timesheet.getPeriodStart(),
-                timesheet.getPeriodEnd()
-        );
+            if (timesheet.getStatus() != TimesheetStatus.DRAFT && timesheet.getStatus() != TimesheetStatus.REJECTED) {
+                throw new ConflictException("Отправить можно только черновик или отклонённый табель");
+            }
 
-        long actualMinutes = attached.stream().mapToLong(TimeEntry::getDurationMinutes).sum();
-        List<String> warnings = new ArrayList<>(norm.warnings());
+            lockPeriod(timesheet);
+            List<TimeEntry> attached = attachEntries(timesheet, actorEmployeeId);
+            ScheduleNormService.NormCalculation norm = scheduleNormService.calculate(
+                    timesheet.getEmployeeId(),
+                    timesheet.getPeriodStart(),
+                    timesheet.getPeriodEnd()
+            );
 
-        if (attached.isEmpty()) {
-            warnings.add("За неделю нет записей рабочего времени");
-        }
+            long actualMinutes = attached.stream().mapToLong(TimeEntry::getDurationMinutes).sum();
+            List<String> warnings = new ArrayList<>(norm.warnings());
 
-        if (actualMinutes != norm.plannedMinutes()) {
-            warnings.add("Зафиксировано %d минут при норме %d".formatted(actualMinutes, norm.plannedMinutes()));
-        }
+            if (attached.isEmpty()) {
+                warnings.add("За неделю нет записей рабочего времени");
+            }
 
-        timesheet.setPlannedMinutes(norm.plannedMinutes());
-        timesheet.setStatus(TimesheetStatus.SUBMITTED);
-        timesheet.setSubmittedAt(OffsetDateTime.now(ZoneOffset.UTC));
-        timesheet.setApprovedAt(null);
-        timesheet.setApprovedBy(null);
+            if (actualMinutes != norm.plannedMinutes()) {
+                warnings.add("Зафиксировано %d минут при норме %d".formatted(actualMinutes, norm.plannedMinutes()));
+            }
 
-        Timesheet saved = timesheetRepository.save(timesheet);
-        publish(
-                saved,
-                EventConstants.TIMESHEET_SUBMITTED,
-                actualMinutes,
-                attached.size(),
-                List.of()
-        );
+            timesheet.setPlannedMinutes(norm.plannedMinutes());
+            timesheet.setStatus(TimesheetStatus.SUBMITTED);
+            timesheet.setSubmittedAt(OffsetDateTime.now(ZoneOffset.UTC));
+            timesheet.setApprovedAt(null);
+            timesheet.setApprovedBy(null);
 
-        return TimesheetSubmitResponseDto.builder()
-                .timesheet(toResponse(saved, true))
-                .warnings(List.copyOf(warnings))
-                .build();
+            Timesheet saved = timesheetRepository.save(timesheet);
+            publish(
+                    saved,
+                    EventConstants.TIMESHEET_SUBMITTED,
+                    actualMinutes,
+                    attached.size(),
+                    List.of()
+            );
+
+            return TimesheetSubmitResponseDto.builder()
+                    .timesheet(toResponse(saved, true))
+                    .warnings(List.copyOf(warnings))
+                    .build();
+        });
     }
 
     @Override
-    @Transactional
     @PreAuthorize("isAuthenticated()")
     public TimesheetResponseDto approve(UUID id, TimesheetApproveRequestDto request) {
-        Timesheet timesheet = timesheetRepository.findByIdForUpdate(id)
-                .orElseThrow(() -> new TimesheetNotFoundException(id));
-        timetrackAccess.requireCanApprove(timesheet.getEmployeeId());
-        requireVersion(timesheet.getVersion(), request.getExpectedVersion());
-        requireSubmitted(timesheet);
+        Timesheet existing = requireTimesheet(id);
+        timetrackAccess.requireCanApprove(existing.getEmployeeId());
+        UUID actorEmployeeId = timetrackAccess.currentEmployeeId();
 
-        List<TimeEntry> entries = transitionEntries(timesheet, TimeEntryStatus.APPROVED, TimeEntryAuditAction.APPROVED);
-        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
-        timesheet.setStatus(TimesheetStatus.APPROVED);
-        timesheet.setApprovedAt(now);
-        timesheet.setApprovedBy(timetrackAccess.currentEmployeeId());
+        return WriteTransactions.execute(transactionManager, () -> {
+            Timesheet timesheet = timesheetRepository.findByIdForUpdate(id)
+                    .orElseThrow(() -> new TimesheetNotFoundException(id));
+            requireVersion(timesheet.getVersion(), request.getExpectedVersion());
+            requireSubmitted(timesheet);
 
-        saveReview(timesheet, TimesheetReviewDecision.APPROVE, request.getComment(), now);
-        Timesheet saved = timesheetRepository.save(timesheet);
-        long approvedMinutes = entries.stream().mapToLong(TimeEntry::getDurationMinutes).sum();
-        publish(saved, EventConstants.TIMESHEET_APPROVED, approvedMinutes, entries.size(), entryPayloads(entries));
-        return toResponse(saved, true);
+            List<TimeEntry> entries = transitionEntries(
+                    timesheet,
+                    TimeEntryStatus.APPROVED,
+                    TimeEntryAuditAction.APPROVED,
+                    actorEmployeeId
+            );
+            OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+            timesheet.setStatus(TimesheetStatus.APPROVED);
+            timesheet.setApprovedAt(now);
+            timesheet.setApprovedBy(actorEmployeeId);
+
+            saveReview(timesheet, TimesheetReviewDecision.APPROVE, request.getComment(), now, actorEmployeeId);
+            Timesheet saved = timesheetRepository.save(timesheet);
+            long approvedMinutes = entries.stream().mapToLong(TimeEntry::getDurationMinutes).sum();
+            publish(saved, EventConstants.TIMESHEET_APPROVED, approvedMinutes, entries.size(), entryPayloads(entries));
+            return toResponse(saved, true);
+        });
     }
 
     @Override
-    @Transactional
     @PreAuthorize("isAuthenticated()")
     public TimesheetResponseDto reject(UUID id, TimesheetRejectRequestDto request) {
-        Timesheet timesheet = timesheetRepository.findByIdForUpdate(id)
-                .orElseThrow(() -> new TimesheetNotFoundException(id));
-        timetrackAccess.requireCanApprove(timesheet.getEmployeeId());
-        requireVersion(timesheet.getVersion(), request.getExpectedVersion());
-        requireSubmitted(timesheet);
+        Timesheet existing = requireTimesheet(id);
+        timetrackAccess.requireCanApprove(existing.getEmployeeId());
+        UUID actorEmployeeId = timetrackAccess.currentEmployeeId();
 
-        List<TimeEntry> entries = transitionEntries(timesheet, TimeEntryStatus.REJECTED, TimeEntryAuditAction.REJECTED);
-        timesheet.setStatus(TimesheetStatus.REJECTED);
-        timesheet.setApprovedAt(null);
-        timesheet.setApprovedBy(null);
+        return WriteTransactions.execute(transactionManager, () -> {
+            Timesheet timesheet = timesheetRepository.findByIdForUpdate(id)
+                    .orElseThrow(() -> new TimesheetNotFoundException(id));
+            requireVersion(timesheet.getVersion(), request.getExpectedVersion());
+            requireSubmitted(timesheet);
 
-        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
-        saveReview(timesheet, TimesheetReviewDecision.REJECT, request.getComment(), now);
-        Timesheet saved = timesheetRepository.save(timesheet);
-        long minutes = entries.stream().mapToLong(TimeEntry::getDurationMinutes).sum();
-        publish(saved, EventConstants.TIMESHEET_REJECTED, minutes, entries.size(), List.of());
-        return toResponse(saved, true);
+            List<TimeEntry> entries = transitionEntries(
+                    timesheet,
+                    TimeEntryStatus.REJECTED,
+                    TimeEntryAuditAction.REJECTED,
+                    actorEmployeeId
+            );
+            timesheet.setStatus(TimesheetStatus.REJECTED);
+            timesheet.setApprovedAt(null);
+            timesheet.setApprovedBy(null);
+
+            OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+            saveReview(timesheet, TimesheetReviewDecision.REJECT, request.getComment(), now, actorEmployeeId);
+            Timesheet saved = timesheetRepository.save(timesheet);
+            long minutes = entries.stream().mapToLong(TimeEntry::getDurationMinutes).sum();
+            publish(saved, EventConstants.TIMESHEET_REJECTED, minutes, entries.size(), List.of());
+            return toResponse(saved, true);
+        });
     }
 
     @Override
@@ -289,13 +326,13 @@ public class TimesheetServiceImpl implements TimesheetService {
                     : timesheetRepository.findAllByStatusAndEmployeeIdIn(TimesheetStatus.SUBMITTED, subordinateIds);
         }
 
+        Map<UUID, Long> totals = totalMinutesByTimesheet(timesheets);
         return timesheets.stream()
-                .map(timesheet -> toResponse(timesheet, false))
+                .map(timesheet -> toListResponse(timesheet, totals.getOrDefault(timesheet.getId(), 0L)))
                 .toList();
     }
 
-    private List<TimeEntry> attachEntries(Timesheet timesheet) {
-        UUID actorEmployeeId = timetrackAccess.currentEmployeeId();
+    private List<TimeEntry> attachEntries(Timesheet timesheet, UUID actorEmployeeId) {
         List<TimeEntry> weekEntries = timeEntryRepository.findAllByEmployeeIdAndWorkDateBetween(
                 timesheet.getEmployeeId(),
                 timesheet.getPeriodStart(),
@@ -342,9 +379,9 @@ public class TimesheetServiceImpl implements TimesheetService {
     private List<TimeEntry> transitionEntries(
             Timesheet timesheet,
             TimeEntryStatus targetStatus,
-            TimeEntryAuditAction action
+            TimeEntryAuditAction action,
+            UUID actorEmployeeId
     ) {
-        UUID actorEmployeeId = timetrackAccess.currentEmployeeId();
         List<TimeEntry> entries = timeEntryRepository.findAllByTimesheetId(timesheet.getId());
         List<TimeEntry> changed = new ArrayList<>();
 
@@ -375,11 +412,12 @@ public class TimesheetServiceImpl implements TimesheetService {
             Timesheet timesheet,
             TimesheetReviewDecision decision,
             String comment,
-            OffsetDateTime reviewedAt
+            OffsetDateTime reviewedAt,
+            UUID reviewerEmployeeId
     ) {
         timesheetReviewRepository.save(TimesheetReview.builder()
                 .timesheetId(timesheet.getId())
-                .reviewerEmployeeId(timetrackAccess.currentEmployeeId())
+                .reviewerEmployeeId(reviewerEmployeeId)
                 .decision(decision)
                 .comment(comment)
                 .reviewedAt(reviewedAt)
@@ -436,8 +474,8 @@ public class TimesheetServiceImpl implements TimesheetService {
         }
     }
 
-    private void requireOwner(Timesheet timesheet) {
-        if (!timesheet.getEmployeeId().equals(timetrackAccess.currentEmployeeId())) {
+    private void requireOwner(Timesheet timesheet, UUID actorEmployeeId) {
+        if (!timesheet.getEmployeeId().equals(actorEmployeeId)) {
             throw new AccessDeniedException("Отправить можно только собственный табель");
         }
     }
@@ -473,5 +511,29 @@ public class TimesheetServiceImpl implements TimesheetService {
         }
 
         return response;
+    }
+
+    private TimesheetResponseDto toListResponse(Timesheet timesheet, long totalMinutes) {
+        TimesheetResponseDto response = timesheetMapper.toResponseDto(timesheet);
+        response.setTotalMinutes(totalMinutes);
+        return response;
+    }
+
+    private Map<UUID, Long> totalMinutesByTimesheet(Collection<Timesheet> timesheets) {
+        List<UUID> ids = timesheets.stream()
+                .map(Timesheet::getId)
+                .filter(Objects::nonNull)
+                .toList();
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+
+        Map<UUID, Long> totals = new HashMap<>();
+        for (Object[] row : timeEntryRepository.sumDurationMinutesByTimesheetIds(ids, TimeEntryStatus.VOIDED)) {
+            UUID timesheetId = (UUID) row[0];
+            long minutes = row[1] == null ? 0L : ((Number) row[1]).longValue();
+            totals.put(timesheetId, minutes);
+        }
+        return totals;
     }
 }

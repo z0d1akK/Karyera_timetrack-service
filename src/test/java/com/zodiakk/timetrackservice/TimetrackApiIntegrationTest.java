@@ -285,7 +285,7 @@ class TimetrackApiIntegrationTest extends AbstractIntegrationTest {
         mockMvc.perform(asEmployee(patch("/api/v1/time/entries/{id}", entryId)
                         .contentType(MediaType.APPLICATION_JSON), employeeUserId)
                         .content("""
-                                {"durationMinutes":120,"description":"уточнение"}
+                                {"durationMinutes":120,"description":"уточнение","expectedVersion":0}
                                 """))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.durationMinutes").value(120));

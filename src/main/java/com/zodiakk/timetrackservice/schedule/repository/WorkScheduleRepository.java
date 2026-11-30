@@ -12,13 +12,9 @@ import java.util.*;
 @Repository
 public interface WorkScheduleRepository extends JpaRepository<WorkSchedule, UUID>, JpaSpecificationExecutor<WorkSchedule> {
 
-    Optional<WorkSchedule> findByCodeIgnoreCase(String code);
-
     boolean existsByCodeIgnoreCase(String code);
 
     boolean existsByCodeIgnoreCaseAndIdNot(String code, UUID id);
-
-    List<WorkSchedule> findAllByActiveTrueOrderByNameAsc();
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT s FROM WorkSchedule s WHERE s.id = :scheduleId")

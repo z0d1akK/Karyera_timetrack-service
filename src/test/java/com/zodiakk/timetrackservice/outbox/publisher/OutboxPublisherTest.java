@@ -41,7 +41,7 @@ class OutboxPublisherTest {
     void publishesClaimedEvent() {
         OutboxEvent event = event();
         when(claimService.claimBatch()).thenReturn(List.of(event));
-        when(kafkaTemplate.send("time.events.v1", event.getAggregateId().toString(), "{}"))
+        when(kafkaTemplate.send("time.events.v1", event.getId().toString(), "{}"))
                 .thenReturn(CompletableFuture.completedFuture(null));
         when(claimService.markPublished(event.getId(), 1)).thenReturn(true);
 
@@ -54,7 +54,7 @@ class OutboxPublisherTest {
     void marksFailedWhenSendThrows() {
         OutboxEvent event = event();
         when(claimService.claimBatch()).thenReturn(List.of(event));
-        when(kafkaTemplate.send("time.events.v1", event.getAggregateId().toString(), "{}"))
+        when(kafkaTemplate.send("time.events.v1", event.getId().toString(), "{}"))
                 .thenThrow(new IllegalStateException("kafka"));
 
         publisher.publishPendingEvents();

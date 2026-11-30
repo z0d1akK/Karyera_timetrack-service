@@ -11,7 +11,4 @@ import java.util.*;
 public interface TimeEntryAuditRepository extends JpaRepository<TimeEntryAudit, UUID>, JpaSpecificationExecutor<TimeEntryAudit> {
 
     List<TimeEntryAudit> findAllByTimeEntryIdOrderByCreatedAtDesc(UUID timeEntryId);
-
-    List<TimeEntryAudit> findAllByActorEmployeeId(UUID actorEmployeeId);
-
 }

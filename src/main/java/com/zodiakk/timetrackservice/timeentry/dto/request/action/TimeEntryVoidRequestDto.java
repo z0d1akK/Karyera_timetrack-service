@@ -19,5 +19,6 @@ public class TimeEntryVoidRequestDto {
     private String reason;
 
     @Schema(description = "Expected entity version for optimistic locking")
+    @NotNull(message = ValidationMessages.EXPECTED_VERSION_REQUIRED)
     private Long expectedVersion;
 }
